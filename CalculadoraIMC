@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Avaliador de Saúde com Captura de Leads</title>
+    <!-- Carrega Tailwind CSS para estilização -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary-blue': '#1e88e5',
+                        'secondary-green': '#4caf50',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        /* Estilos personalizados para métricas */
+        .metric-card {
+            background-color: #f7f9fc;
+            border-left: 5px solid theme('colors.primary-blue');
+            padding: 1rem;
+            border-radius: 0.5rem;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+            transition: transform 0.2s;
+        }
+        .metric-card:hover {
+            transform: translateY(-2px);
+        }
+        .result-heading {
+            border-bottom: 2px solid theme('colors.secondary-green');
+            padding-bottom: 0.5rem;
+            margin-bottom: 1rem;
+        }
+    </style>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global Firebase instances
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.appId = null;
+
+        // Funções Globais de Suporte (disponíveis no escopo global para o script principal)
+        window.getFirestoreInstance = () => window.db;
+        window.getUserId = () => window.userId;
+
+        // Função de Inicialização do Firebase e Autenticação
+        async function initializeFirebase() {
+            try {
+                // Acesso às variáveis globais do ambiente Canvas
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                window.appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+                if (!firebaseConfig || !Object.keys(firebaseConfig).length) {
+                    console.error("ERRO: Configuração do Firebase não encontrada.");
+                    return;
+                }
+                
+                // Configurações e Logs
+                const app = initializeApp(firebaseConfig);
+                window.db = getFirestore(app);
+                window.auth = getAuth(app);
+                setLogLevel('Debug');
+                console.log("Firebase e Firestore inicializados.");
+
+                // Autenticação
+                if (initialAuthToken) {
+                    await signInWithCustomToken(window.auth, initialAuthToken);
+                    console.log("Autenticação com token customizado bem-sucedida.");
+                } else {
+                    await signInAnonymously(window.auth);
+                    console.warn("Autenticação anônima usada como fallback.");
+                }
+                
+                window.userId = window.auth.currentUser?.uid || crypto.randomUUID();
+                console.log("ID do usuário atual:", window.userId);
+
+                // Dispara o evento de inicialização completa
+                document.dispatchEvent(new CustomEvent('firebase-ready'));
+
+            } catch (error) {
+                console.error("ERRO FATAL ao inicializar o Firebase:", error);
+                document.getElementById('feedbackMessage').innerHTML = 
+                    `<div class="p-4 bg-red-100 text-red-700 rounded-lg">Erro ao conectar ao banco de dados. Tente novamente mais tarde.</div>`;
+            }
+        }
+
+        initializeFirebase();
+
+        /**
+         * Salva os dados do lead no Firestore.
+         * @param {Object} leadData - Dados do cliente e resultados.
+         */
+        window.saveLeadToFirestore = async (leadData) => {
+            if (!window.db || !window.appId || !window.userId) {
+                console.error("Firestore não está pronto para salvar.");
+                return false;
+            }
+
+            const collectionPath = `/artifacts/${window.appId}/public/data/leads`;
+            const leadDocRef = doc(window.db, collectionPath, crypto.randomUUID());
+
+            try {
+                await setDoc(leadDocRef, {
+                    ...leadData,
+                    timestamp: new Date().toISOString(),
+                    capture_method: 'AvaliadorSaudeApp',
+                    user_id: window.userId
+                });
+                console.log("Lead salvo com sucesso no Firestore:", leadDocRef.id);
+                return true;
+            } catch (e) {
+                console.error("Erro ao salvar o documento:", e);
+                return false;
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-50 min-h-screen p-4 sm:p-8">
+    
+    <div class="max-w-4xl mx-auto bg-white p-6 sm:p-10 rounded-xl shadow-2xl">
+        <h1 class="text-4xl font-extrabold text-primary-blue text-center mb-2">
+            🏋️‍♀️ Avaliador de Saúde Pro
+        </h1>
+        <p class="text-center text-gray-500 mb-8">
+            Calcule seus indicadores, defina metas e receba um relatório completo.
+        </p>
+
+        <div id="feedbackMessage" class="mb-4"></div>
+
+        <!-- Formulário de Entradas -->
+        <div id="input-section" class="mb-10 p-6 border border-gray-200 rounded-lg bg-white">
+            <h2 class="text-2xl font-semibold text-gray-700 mb-6">1️⃣ Informações Essenciais</h2>
+            
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+                <label class="block">
+                    <span class="text-gray-700">Peso (kg):</span>
+                    <input type="number" id="peso" value="70" min="1" step="0.1" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5 focus:border-primary-blue focus:ring focus:ring-primary-blue focus:ring-opacity-50">
+                </label>
+                <label class="block">
+                    <span class="text-gray-700">Altura (cm):</span>
+                    <input type="number" id="altura" value="170" min="1" step="0.5" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5 focus:border-primary-blue focus:ring focus:ring-primary-blue focus:ring-opacity-50">
+                </label>
+                <label class="block">
+                    <span class="text-gray-700">Idade (anos):</span>
+                    <input type="number" id="idade" value="30" min="1" step="1" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5 focus:border-primary-blue focus:ring focus:ring-primary-blue focus:ring-opacity-50">
+                </label>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                <label class="block">
+                    <span class="text-gray-700">Sexo:</span>
+                    <select id="sexo" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5 focus:border-primary-blue focus:ring focus:ring-primary-blue focus:ring-opacity-50">
+                        <option value="Feminino">Feminino</option>
+                        <option value="Masculino">Masculino</option>
+                    </select>
+                </label>
+                <label class="block">
+                    <span class="text-gray-700">Nível de Atividade Física:</span>
+                    <select id="atividade" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5 focus:border-primary-blue focus:ring focus:ring-primary-blue focus:ring-opacity-50">
+                        <option value="Sedentário">Sedentário (pouco ou nenhum exercício)</option>
+                        <option value="Levemente ativo">Levemente ativo (exercício leve 1-3 dias/sem)</option>
+                        <option value="Moderadamente ativo">Moderadamente ativo (exercício moderado 3-5 dias/sem)</option>
+                        <option value="Muito ativo">Muito ativo (exercício intenso 6-7 dias/sem)</option>
+                        <option value="Extremamente ativo">Extremamente ativo (exercício diário/trabalho físico)</option>
+                    </select>
+                </label>
+            </div>
+            
+            <!-- Resultados Principais (dinâmico) -->
+            <div id="mainResults" class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+                <!-- Métricas serão injetadas aqui -->
+            </div>
+            
+            <!-- RCQ Expander -->
+            <details class="group bg-blue-50 p-4 rounded-lg border border-primary-blue/30 mb-4">
+                <summary class="flex justify-between items-center cursor-pointer text-lg font-semibold text-primary-blue">
+                    <span>📏 Relação Cintura-Quadril (RCQ) - Opcional</span>
+                    <span class="group-open:rotate-180 transition-transform">▼</span>
+                </summary>
+                <div class="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label class="block">
+                        <span class="text-gray-700">Circunferência da Cintura (cm):</span>
+                        <input type="number" id="cintura" value="0" min="0" step="0.5" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                    <label class="block">
+                        <span class="text-gray-700">Circunferência do Quadril (cm):</span>
+                        <input type="number" id="quadril" value="0" min="0" step="0.5" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                    <div id="rcqResult" class="md:col-span-2"></div>
+                </div>
+            </details>
+
+            <!-- Simulador de Exercícios Expander -->
+            <details class="group bg-blue-50 p-4 rounded-lg border border-primary-blue/30">
+                <summary class="flex justify-between items-center cursor-pointer text-lg font-semibold text-primary-blue">
+                    <span>🏃‍♀️ Simulador de Gasto Calórico - Opcional</span>
+                    <span class="group-open:rotate-180 transition-transform">▼</span>
+                </summary>
+                <div class="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label class="block">
+                        <span class="text-gray-700">Exercício:</span>
+                        <select id="exercicio" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                            <!-- Opções serão preenchidas via JS -->
+                        </select>
+                    </label>
+                    <label class="block">
+                        <span class="text-gray-700">Duração (minutos):</span>
+                        <input type="number" id="duracaoExercicio" value="60" min="10" max="180" step="5" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                    <div id="exercicioResult" class="md:col-span-2 mt-2"></div>
+                </div>
+            </details>
+            
+        </div>
+
+        <!-- Seção 2: Captura de Leads (Formulário) -->
+        <div id="lead-capture-section" class="mb-10 p-6 border border-secondary-green/30 rounded-lg bg-green-50">
+            <h2 class="text-2xl font-semibold text-secondary-green mb-4">2️⃣ Receba Seu Relatório e Inicie Suas Metas!</h2>
+            <p class="mb-4 text-gray-700">Preencha seus dados para salvar seus resultados e liberar o relatório completo.</p>
+            
+            <form id="leadForm" onsubmit="event.preventDefault(); handleFormSubmission();">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                    <label class="block">
+                        <span class="text-gray-700 font-medium">Nome Completo: *</span>
+                        <input type="text" id="nomeCliente" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                    <label class="block">
+                        <span class="text-gray-700 font-medium">E-mail: *</span>
+                        <input type="email" id="emailCliente" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                    <label class="block">
+                        <span class="text-gray-700">WhatsApp (DDD + Número):</span>
+                        <input type="tel" id="whatsappCliente" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2.5">
+                    </label>
+                </div>
+                
+                <button type="submit" id="submitButton" 
+                    class="w-full py-3 px-4 bg-secondary-green hover:bg-green-700 text-white font-bold rounded-lg shadow-lg transition duration-200">
+                    Gerar Relatório Completo e Salvar Meus Dados
+                </button>
+            </form>
+        </div>
+        
+        <!-- Seção 3: Relatório (Início Oculto) -->
+        <div id="report-section" class="hidden">
+            <h2 class="text-3xl font-bold text-gray-800 result-heading mb-6">3️⃣ Relatório Completo (Disponível para Download)</h2>
+            <div id="reportContainer" class="p-6 bg-gray-100 rounded-lg shadow-inner">
+                <!-- O relatório em Markdown será injetado aqui -->
+            </div>
+            
+            <div class="mt-6 flex flex-col sm:flex-row gap-4">
+                <button id="downloadButton"
+                    class="flex-1 py-3 px-4 bg-primary-blue hover:bg-blue-700 text-white font-bold rounded-lg transition duration-200">
+                    📥 Baixar Relatório (.md)
+                </button>
+                <div class="flex-1 p-3 bg-yellow-100 border border-yellow-300 rounded-lg text-yellow-800 text-sm font-medium">
+                    <p>⚠️ **DICA PDF:** Use "Imprimir" (Ctrl+P ou Cmd+P) no seu navegador e escolha "Salvar como PDF" para o formato final.</p>
+                </div>
+            </div>
+
+            <div class="mt-8 p-4 bg-red-100 text-red-700 rounded-lg">
+                <h4 class="font-bold">🚨 Ação de Marketing (Para o Proprietário)</h4>
+                <p>Os dados foram salvos no Firestore (Coleção: <code>/artifacts/{appId}/public/data/leads</code>). Use o console do Firebase para exportar esses dados para uma planilha e sincronizar com o Mailchimp.</p>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // Variáveis de escopo global para o HTML
+        let currentResults = {};
+
+        // --- Funções de Cálculo (Adaptação do Python para JS) ---
+
+        const EXERCICIOS_DB = {
+            "Caminhada leve": 3.5, "Caminhada rápida": 5.0, "Corrida (10km/h)": 8.0,
+            "Ciclismo (moderado)": 6.0, "Natação (livre)": 8.0, "Musculação (moderada)": 6.0,
+            "Dança (aeróbica)": 5.5, "Futebol": 10.0, "Yoga/Pilates": 3.0
+        };
+
+        function calcularIMC(peso, altura) {
+            if (altura === 0) return 0;
+            const alturaMetros = altura / 100;
+            return parseFloat((peso / (alturaMetros ** 2)).toFixed(1));
+        }
+
+        function obterCategoriaIMC(imc) {
+            if (imc < 18.5) return ["Abaixo do peso", "🔵"];
+            if (imc < 25) return ["Peso normal", "🟢"];
+            if (imc < 30) return ["Sobrepeso", "🟡"];
+            if (imc < 35) return ["Obesidade grau I", "🟠"];
+            if (imc < 40) return ["Obesidade grau II", "🔴"];
+            return ["Obesidade grau III", "🚨"];
+        }
+
+        function calcularTMB(peso, altura, idade, sexo) {
+            let tmb;
+            if (sexo === "Masculino") {
+                tmb = (10 * peso) + (6.25 * altura) - (5 * idade) + 5;
+            } else { // Feminino
+                tmb = (10 * peso) + (6.25 * altura) - (5 * idade) - 161;
+            }
+            return Math.round(tmb);
+        }
+
+        function calcularGastoTotal(tmb, nivelAtividade) {
+            const fatores = {
+                "Sedentário": 1.2, "Levemente ativo": 1.375, "Moderadamente ativo": 1.55,
+                "Muito ativo": 1.725, "Extremamente ativo": 1.9
+            };
+            const fator = fatores[nivelAtividade] || 1.2;
+            return Math.round(tmb * fator);
+        }
+
+        function calcularRCQ(cintura, quadril) {
+            if (quadril === 0) return 0;
+            return parseFloat((cintura / quadril).toFixed(2));
+        }
+
+        function obterCategoriaRCQ(rcq, sexo) {
+            if (rcq === 0) return ["Dados não fornecidos", "⚪", "Preencha as medidas para avaliar o risco abdominal."];
+            if (sexo === "Masculino") {
+                if (rcq < 0.90) return ["Baixo risco", "🟢", "Ótimo controle de gordura abdominal."];
+                if (rcq < 1.00) return ["Risco moderado", "🟡", "Monitore a gordura abdominal, risco elevado."];
+                return ["Alto risco", "🔴", "Priorize a redução da gordura abdominal, ligada a doenças cardiovasculares."];
+            } else { // Feminino
+                if (rcq < 0.80) return ["Baixo risco", "🟢", "Ótimo controle de gordura abdominal."];
+                if (rcq < 0.85) return ["Risco moderado", "🟡", "Monitore a gordura abdominal, risco elevado."];
+                return ["Alto risco", "🔴", "Priorize a redução da gordura abdominal, ligada a doenças cardiovasculares."];
+            }
+        }
+
+        function calcularFaixaPesoSaudavel(altura) {
+            const alturaMetros = altura / 100;
+            const pesoMin = 18.5 * (alturaMetros ** 2);
+            const pesoMax = 24.9 * (alturaMetros ** 2);
+            return [parseFloat(pesoMin.toFixed(1)), parseFloat(pesoMax.toFixed(1))];
+        }
+
+        function calcularHidratacao(peso) {
+            // Peso x 35ml / 1000 = Litros
+            return parseFloat(((peso * 35) / 1000).toFixed(2));
+        }
+
+        function calcularCaloriasExercicio(metValue, pesoKg, duracaoMinutos) {
+            const horas = duracaoMinutos / 60;
+            return Math.round(metValue * pesoKg * horas);
+        }
+
+        function gerarPlanoEmagrecimento(peso, altura) {
+            const alturaMetros = altura / 100;
+            const pesoMaxSaudavel = 24.9 * (alturaMetros ** 2);
+            const excessoPeso = peso - pesoMaxSaudavel;
+
+            if (excessoPeso <= 0) return null;
+                
+            const metaInicial = excessoPeso * 0.20; // Meta de 20% do excesso
+            const caloriasParaPerder = metaInicial * 7700; // 7700 kcal = 1kg de gordura
+            const deficitDiarioKcal = 500;
+            const dias = Math.ceil(caloriasParaPerder / deficitDiarioKcal);
+            const dataEstimada = new Date();
+            dataEstimada.setDate(dataEstimada.getDate() + dias);
+
+            return {
+                excesso_peso: parseFloat(excessoPeso.toFixed(1)),
+                meta_inicial: parseFloat(metaInicial.toFixed(1)),
+                dias_meta: dias,
+                data_meta: dataEstimada.toLocaleDateString('pt-BR'),
+                plano_status: "Plano de Perda de Peso Ativo",
+            };
+        }
+
+        // --- Geração de UI e Relatório ---
+
+        function renderMetric(containerId, label, value, unit, description) {
+            const container = document.getElementById(containerId);
+            container.innerHTML = `
+                <div class="metric-card">
+                    <p class="text-sm font-medium text-gray-500">${label}</p>
+                    <p class="text-2xl font-bold text-gray-900">${value}<span class="text-base font-semibold text-primary-blue ml-1">${unit}</span></p>
+                    ${description ? `<p class="text-xs text-gray-400 mt-1">${description}</p>` : ''}
+                </div>
+            `;
+        }
+        
+        // Popula as opções do simulador de exercício
+        function populateExerciseSelect() {
+            const select = document.getElementById('exercicio');
+            if (select) {
+                select.innerHTML = Object.keys(EXERCICIOS_DB).map(ex => 
+                    `<option value="${ex}">${ex} (MET: ${EXERCICIOS_DB[ex]})</option>`
+                ).join('');
+            }
+        }
+
+
+        function updateCalculations() {
+            const peso = parseFloat(document.getElementById('peso').value) || 0;
+            const altura = parseFloat(document.getElementById('altura').value) || 0;
+            const idade = parseInt(document.getElementById('idade').value) || 0;
+            const sexo = document.getElementById('sexo').value;
+            const nivelAtividade = document.getElementById('atividade').value;
+            const cintura = parseFloat(document.getElementById('cintura').value) || 0;
+            const quadril = parseFloat(document.getElementById('quadril').value) || 0;
+
+            if (peso <= 0 || altura <= 0 || idade <= 0) {
+                document.getElementById('mainResults').innerHTML = `<div class="col-span-4 text-center text-red-500">Preencha os dados essenciais para calcular.</div>`;
+                return;
+            }
+
+            // Cálculos Principais
+            const imc = calcularIMC(peso, altura);
+            const [catIMC, emojiIMC] = obterCategoriaIMC(imc);
+            const tmb = calcularTMB(peso, altura, idade, sexo);
+            const gastoTotal = calcularGastoTotal(tmb, nivelAtividade);
+            const [pesoMin, pesoMax] = calcularFaixaPesoSaudavel(altura);
+            const hidratacao = calcularHidratacao(peso);
+            
+            currentResults = { imc, catIMC, emojiIMC, tmb, gastoTotal, pesoMin, pesoMax, hidratacao, peso, altura, idade, sexo, nivelAtividade };
+
+            // Renderiza Métricas Principais
+            document.getElementById('mainResults').innerHTML = `
+                <div class="metric-card">
+                    <p class="text-sm font-medium text-gray-500">IMC</p>
+                    <p class="text-2xl font-bold text-gray-900">${imc}</p>
+                    <p class="text-xs text-gray-400 mt-1">${emojiIMC} ${catIMC}</p>
+                </div>
+                <div class="metric-card">
+                    <p class="text-sm font-medium text-gray-500">TMB (Repouso)</p>
+                    <p class="text-2xl font-bold text-gray-900">${tmb} <span class="text-base font-semibold text-primary-blue ml-1">kcal</span></p>
+                    <p class="text-xs text-gray-400 mt-1">Gasto mínimo diário.</p>
+                </div>
+                <div class="metric-card">
+                    <p class="text-sm font-medium text-gray-500">Gasto Total Diário</p>
+                    <p class="text-2xl font-bold text-gray-900">${gastoTotal} <span class="text-base font-semibold text-primary-blue ml-1">kcal</span></p>
+                    <p class="text-xs text-gray-400 mt-1">Inclui seu nível de atividade.</p>
+                </div>
+                <div class="metric-card">
+                    <p class="text-sm font-medium text-gray-500">Hidratação</p>
+                    <p class="text-2xl font-bold text-gray-900">${hidratacao} <span class="text-base font-semibold text-primary-blue ml-1">Litros</span></p>
+                    <p class="text-xs text-gray-400 mt-1">Recomendação diária (35ml/kg).</p>
+                </div>
+                <div class="col-span-4 mt-4 p-3 bg-primary-blue/10 border border-primary-blue/30 rounded-lg text-sm">
+                    <span class="font-bold">Faixa de Peso Ideal:</span> ${pesoMin} kg a ${pesoMax} kg
+                </div>
+            `;
+            
+            // --- Cálculos Opcionais (RCQ) ---
+            const rcqResultDiv = document.getElementById('rcqResult');
+            const rcq = calcularRCQ(cintura, quadril);
+            const [catRCQ, emojiRCQ, recRCQ] = obterCategoriaRCQ(rcq, sexo);
+            
+            if (rcq > 0) {
+                rcqResultDiv.innerHTML = `
+                    <div class="p-3 bg-white border border-gray-200 rounded-lg md:col-span-2">
+                        <p class="text-base font-semibold text-gray-800">RCQ: ${rcq.toFixed(2)}</p>
+                        <p class="text-sm mt-1">${emojiRCQ} Risco Abdominal: <span class="font-bold">${catRCQ}</span></p>
+                        <p class="text-xs text-gray-500">${recRCQ}</p>
+                    </div>
+                `;
+            } else {
+                 rcqResultDiv.innerHTML = `<div class="p-3 text-sm text-gray-600 bg-white rounded-lg md:col-span-2">Preencha Cintura e Quadril para calcular o Risco Cardiovascular (RCQ).</div>`;
+            }
+            currentResults.rcq = rcq;
+            currentResults.catRCQ = catRCQ;
+            currentResults.recRCQ = recRCQ;
+
+
+            // --- Cálculos Opcionais (Exercício) ---
+            const exercicioSelecionado = document.getElementById('exercicio').value;
+            const duracaoExercicio = parseInt(document.getElementById('duracaoExercicio').value) || 0;
+            const metValue = EXERCICIOS_DB[exercicioSelecionado] || 0;
+            
+            const gastoEx = calcularCaloriasExercicio(metValue, peso, duracaoExercicio);
+            currentResults.gastoEx = gastoEx;
+
+            document.getElementById('exercicioResult').innerHTML = `
+                <div class="p-3 bg-white border border-gray-200 rounded-lg">
+                    <p class="text-base font-semibold text-gray-800">${exercicioSelecionado} por ${duracaoExercicio} min:</p>
+                    <p class="text-2xl font-bold text-secondary-green mt-1">${gastoEx} <span class="text-base">kcal</span></p>
+                    <p class="text-xs text-gray-500">Estimativa de gasto calórico.</p>
+                </div>
+            `;
+            
+            // RCQ e Exercício listeners
+            document.getElementById('cintura').addEventListener('input', updateCalculations);
+            document.getElementById('quadril').addEventListener('input', updateCalculations);
+            document.getElementById('exercicio').addEventListener('change', updateCalculations);
+            document.getElementById('duracaoExercicio').addEventListener('input', updateCalculations);
+        }
+
+        // --- Geração do Relatório Completo (Markdown) ---
+
+        function gerarRelatorioMarkdown(leadData, results) {
+            const planoEmagrecimento = gerarPlanoEmagrecimento(results.peso, results.altura);
+            
+            let planoSection = "### Plano de Emagrecimento\nNão aplicável. Seu IMC está na faixa saudável ou abaixo.\n";
+            let excessoPeso = 'N/A';
+            let metaInicial = 'N/A';
+            let dataMeta = 'N/A';
+            let diasMeta = 'N/A';
+
+            if (planoEmagrecimento) {
+                excessoPeso = planoEmagrecimento.excesso_peso;
+                metaInicial = planoEmagrecimento.meta_inicial;
+                dataMeta = planoEmagrecimento.data_meta;
+                diasMeta = planoEmagrecimento.dias_meta;
+
+                planoSection = `
+### Plano de Emagrecimento (Baseado em IMC)
+- **Excesso de Peso (em relação ao IMC 24.9):** ${excessoPeso} kg
+- **Meta Inicial de Perda (20% do Excesso):** ${metaInicial} kg
+
+#### Estimativa de Prazo (Déficit de 500 kcal/dia)
+- **Dias Necessários:** ${diasMeta} dias
+- **Data Estimada para a Meta:** **${dataMeta}** 🗓️
+`;
+            }
+
+            // Tabela de Gasto de Exercício (60 min)
+            let tabelaExercicios = '| Exercício | Duração (min) | Gasto Estimado (kcal) |\n| :--- | :--- | :--- |\n';
+            for (const ex in EXERCICIOS_DB) {
+                const metVal = EXERCICIOS_DB[ex];
+                const gasto = calcularCaloriasExercicio(metVal, results.peso, 60); // 60 minutos
+                tabelaExercicios += `| ${ex} | 60 | ${gasto} |\n`;
+            }
+
+            return `
+# 📄 Relatório de Avaliação de Saúde e Metas
+
+**Gerado em:** ${new Date().toLocaleDateString('pt-BR')}
+**Nome:** ${leadData.nome}
+**Email:** ${leadData.email}
+**WhatsApp:** ${leadData.whatsapp || 'Não fornecido'}
+
+---
+
+## 1. Indicadores Chave
+
+| Métrica | Valor |
+| :--- | :--- |
+| **IMC Atual** | ${results.imc.toFixed(1)} |
+| **Categoria IMC** | ${results.emojiIMC} ${results.catIMC} |
+| **Peso Ideal** | ${results.pesoMin} kg até ${results.pesoMax} kg |
+| **RCQ** | ${results.rcq > 0 ? results.rcq.toFixed(2) : 'Não avaliado'} |
+| **Risco Abdominal** | ${results.rcq > 0 ? results.emojiRCQ + ' ' + results.catRCQ : 'Preencha cintura e quadril'} |
+
+---
+
+## 2. Gasto Calórico e Nutrição
+
+| Objetivo | Calorias Diárias (kcal) |
+| :--- | :--- |
+| **TMB (Repouso)** | ${results.tmb} |
+| **Manutenção (TDEE)** | ${results.gastoTotal} |
+| **Perda de Peso (Déficit 500 kcal)** | ${results.gastoTotal - 500} |
+| **Ganho de Peso (Superávit 300 kcal)** | ${results.gastoTotal + 300} |
+| **Hidratação Diária Recomendada:** | **${results.hidratacao.toFixed(2)} Litros** 💧 |
+
+---
+
+## 3. Plano de Metas
+
+${planoSection}
+
+---
+
+## 4. Simulação de Gasto de Exercício (60 minutos)
+
+${tabelaExercicios}
+
+---
+
+## ⚠️ Disclaimer Importante
+Este relatório foi gerado por uma calculadora automatizada e **NÃO substitui** a avaliação e o acompanhamento de um profissional de saúde.
+`;
+        }
+
+
+        // --- Função Principal de Submissão do Formulário ---
+
+        async function handleFormSubmission() {
+            const form = document.getElementById('leadForm');
+            const nome = document.getElementById('nomeCliente').value.trim();
+            const email = document.getElementById('emailCliente').value.trim();
+            const whatsapp = document.getElementById('whatsappCliente').value.trim();
+            const submitButton = document.getElementById('submitButton');
+
+            if (!nome || !email) {
+                document.getElementById('feedbackMessage').innerHTML = `<div class="p-3 bg-red-100 text-red-700 rounded-lg">Nome e E-mail são obrigatórios.</div>`;
+                return;
+            }
+
+            submitButton.disabled = true;
+            submitButton.textContent = 'Salvando Dados...';
+            document.getElementById('feedbackMessage').innerHTML = '';
+            
+            // 1. Coleta e Preparação dos Dados
+            const leadData = {
+                nome: nome,
+                email: email,
+                whatsapp: whatsapp,
+                // Dados das entradas
+                peso: parseFloat(document.getElementById('peso').value),
+                altura: parseFloat(document.getElementById('altura').value),
+                idade: parseInt(document.getElementById('idade').value),
+                sexo: document.getElementById('sexo').value,
+                nivelAtividade: document.getElementById('atividade').value,
+                cintura: parseFloat(document.getElementById('cintura').value) || 0,
+                quadril: parseFloat(document.getElementById('quadril').value) || 0,
+                // Resultados calculados (para salvar no BD)
+                imc: currentResults.imc,
+                tmb: currentResults.tmb,
+                tdee: currentResults.gastoTotal,
+                rcq: currentResults.rcq,
+            };
+
+            // 2. Salvar no Firestore
+            const saveSuccess = await window.saveLeadToFirestore(leadData);
+
+            if (saveSuccess) {
+                // 3. Gerar e Mostrar Relatório
+                const relatorioMD = gerarRelatorioMarkdown(leadData, currentResults);
+                
+                document.getElementById('reportContainer').textContent = relatorioMD;
+                document.getElementById('report-section').classList.remove('hidden');
+                document.getElementById('downloadButton').onclick = () => {
+                    const blob = new Blob([relatorioMD], { type: 'text/markdown' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `Relatorio_Saude_${nome.replace(/ /g, '_')}_${new Date().toISOString().slice(0,10)}.md`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                };
+
+                // 4. Feedback e Reabilitação do Formulário
+                document.getElementById('feedbackMessage').innerHTML = `<div class="p-3 bg-secondary-green/10 text-secondary-green rounded-lg font-bold">✅ Dados salvos com sucesso! Seu relatório completo está liberado abaixo.</div>`;
+                
+                // Esconde a seção de captura após o sucesso (melhor UX)
+                document.getElementById('lead-capture-section').classList.add('hidden');
+
+            } else {
+                document.getElementById('feedbackMessage').innerHTML = `<div class="p-3 bg-red-100 text-red-700 rounded-lg">❌ Erro ao salvar os dados. Tente novamente.</div>`;
+            }
+
+            submitButton.disabled = false;
+            submitButton.textContent = 'Gerar Relatório Completo e Salvar Meus Dados';
+        }
+
+
+        // --- Inicialização da Aplicação ---
+
+        // Adiciona listeners para cálculo automático
+        document.addEventListener('DOMContentLoaded', () => {
+            // Preenche as opções do simulador
+            populateExerciseSelect();
+
+            // Lista de IDs dos inputs essenciais para o cálculo
+            const inputs = ['peso', 'altura', 'idade', 'sexo', 'atividade'];
+            inputs.forEach(id => {
+                document.getElementById(id).addEventListener('input', updateCalculations);
+            });
+            
+            // Inicia o cálculo na carga da página
+            updateCalculations();
+        });
+        
+        // Assegura que o JS principal só rode após o Firebase estar pronto
+        document.addEventListener('firebase-ready', () => {
+            console.log("Sistema pronto para salvar leads.");
+        });
+
+    </script>
+</body>
+</html>
+
